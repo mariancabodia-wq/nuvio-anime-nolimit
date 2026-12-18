@@ -83,40 +83,31 @@ function normalizeText(str) {
     .replace(/^\s+|\s+$/g, '');
 }
 
+function anlLog(msg) {
+  if (typeof console !== 'undefined' && console && typeof console.log === 'function') {
+    console.log('[ANL] ' + msg);
+  }
+}
+
 function httpRequest(url, method, extraHeaders, bodyStr) {
   var headers = { 'User-Agent': UA };
   if (extraHeaders) {
     for (var k in extraHeaders) {
-      if (extraHeaders.hasOwnProperty(k)) {
-        headers[k] = extraHeaders[k];
-      }
+      if (Object.prototype.hasOwnProperty.call(extraHeaders, k)) headers[k] = extraHeaders[k];
     }
   }
   var opts = { method: method || 'GET', headers: headers };
-  if (bodyStr !== undefined && bodyStr !== null) {
-    opts.body = bodyStr;
-  }
-  var timer = null;
-  if (typeof AbortController !== 'undefined') {
-    var ctrl = new AbortController();
-    opts.signal = ctrl.signal;
-    timer = setTimeout(function () { ctrl.abort(); }, 20000);
-  }
-  return fetch(url, opts).then(function (res) {
-    if (!res.ok) {
-      if (timer) clearTimeout(timer);
-      throw new Error('HTTP ' + res.status + ' for ' + url);
+  if (bodyStr !== undefined && bodyStr !== null) opts.body = bodyStr;
+  return Promise.resolve().then(function () {
+    return fetch(url, opts);
+  }).then(function (res) {
+    if (!res) throw new Error('Empty response for ' + url);
+    var status = typeof res.status === 'number' ? res.status : (res.ok ? 200 : 0);
+    if (res.ok === false || status >= 400) {
+      anlLog('HTTP ' + status + ' ' + url.slice(0, 70));
+      throw new Error('HTTP ' + status + ' for ' + url);
     }
-    return res.text().then(function (txt) {
-      if (timer) clearTimeout(timer);
-      return txt;
-    }, function (err) {
-      if (timer) clearTimeout(timer);
-      throw err;
-    });
-  }, function (err) {
-    if (timer) clearTimeout(timer);
-    throw err;
+    return res.text();
   });
 }
 
@@ -819,72 +810,74 @@ function extractSendvid(embedUrl, qualityLabel) {
 }
 
 function getStreams(tmdbId, mediaType, seasonNum, episodeNum) {
-  var id = String(tmdbId || '').trim();
-  if (!/^\d+$/.test(id)) return Promise.resolve([]);
-  var type = mediaType === 'movie' ? 'movie' : 'tv';
-  var sNum = parseInt(seasonNum, 10) || 1;
-  var eNum = parseInt(episodeNum, 10) || 1;
-
-  return getAniZipData(id, type).then(function (azData) {
-    if (!azData) return null;
-    var epInfo = lookupAniZipEpisode(azData, sNum, eNum);
-    var needFull = type === 'tv' && sNum > 1;
-    var alPromise = getAniListChain(azData.alId, needFull ? Math.min(sNum + 2, 8) : 1);
-    var cmPromise = (needFull && azData.imdbId && !epInfo.absEp)
-      ? getCinemetaSummary(azData.imdbId)
-      : Promise.resolve(null);
-
-    return Promise.all([alPromise, cmPromise]).then(function (pair) {
-      var target = resolveEpisodeTarget(azData, epInfo, pair[1], pair[0], type, sNum, eNum);
-      var matchKey = id + '|' + type + '|' + sNum + '|' + (target.targetMalId || '');
-      var cachedMatch = cacheGet(_matchCache, matchKey);
-      if (cachedMatch) {
-        var cachedUrl = resolveUrlFromMatch(cachedMatch, type, sNum, eNum, target);
-        if (cachedUrl) return cachedUrl;
-      }
-      var queries = buildSearchQueries(azData.titles, target, sNum);
-      if (!queries.length) return null;
-      return findMatchingAnime(queries, id, target, type, sNum, eNum).then(function (matchObj) {
-        if (!matchObj) return null;
-        cacheSet(_matchCache, matchKey, matchObj, 8);
-        return resolveUrlFromMatch(matchObj, type, sNum, eNum, target);
-      });
-    });
-  }).then(function (watchUrl) {
-    if (!watchUrl) return [];
-    return httpGet(watchUrl, { 'Referer': BASE_URL + '/' });
-  }).then(function (epHtml) {
-    if (!epHtml || typeof epHtml !== 'string') return [];
-    var qualityLabel = detectPageQuality(epHtml);
-    var embeds = collectEmbedUrls(epHtml);
-    var tasks = [];
-    for (var i = 0; i < embeds.length; i++) {
-      var u = embeds[i];
-      if (/vidmoly\./i.test(u)) {
-        tasks.push(extractVidMoly(u, qualityLabel));
-      } else if (/mp4upload\.com/i.test(u)) {
-        tasks.push(extractMp4Upload(u, qualityLabel));
-      } else if (/sendvid\.com/i.test(u)) {
-        tasks.push(extractSendvid(u, qualityLabel));
-      }
-    }
-    if (!tasks.length) return [];
-    return Promise.all(tasks).then(function (res) {
-      var streams = [];
-      var seenOut = {};
-      for (var j = 0; j < res.length; j++) {
-        if (res[j] && res[j].url && !seenOut[res[j].url]) {
-          seenOut[res[j].url] = true;
-          streams.push(res[j]);
+  try {
+    var id = String(tmdbId || '').trim();
+    if (!/^\d+$/.test(id)) return Promise.resolve([]);
+    var type = mediaType === 'movie' ? 'movie' : 'tv';
+    var sNum = parseInt(seasonNum, 10) || 1;
+    var eNum = parseInt(episodeNum, 10) || 1;
+    anlLog('start ' + id + ' ' + type + ' S' + sNum + 'E' + eNum);
+    return getAniZipData(id, type).then(function (azData) {
+      if (!azData) { anlLog('anizip null'); return null; }
+      var epInfo = lookupAniZipEpisode(azData, sNum, eNum);
+      var needFull = type === 'tv' && sNum > 1;
+      var alPromise = getAniListChain(azData.alId, needFull ? Math.min(sNum + 2, 8) : 1);
+      var cmPromise = (needFull && azData.imdbId && !epInfo.absEp)
+        ? getCinemetaSummary(azData.imdbId) : Promise.resolve(null);
+      return Promise.all([alPromise, cmPromise]).then(function (pair) {
+        var target = resolveEpisodeTarget(azData, epInfo, pair[1], pair[0], type, sNum, eNum);
+        var matchKey = id + '|' + type + '|' + sNum + '|' + (target.targetMalId || '');
+        var cachedMatch = cacheGet(_matchCache, matchKey);
+        if (cachedMatch) {
+          var cachedUrl = resolveUrlFromMatch(cachedMatch, type, sNum, eNum, target);
+          if (cachedUrl) return cachedUrl;
         }
+        var queries = buildSearchQueries(azData.titles, target, sNum);
+        if (!queries.length) { anlLog('no queries'); return null; }
+        return findMatchingAnime(queries, id, target, type, sNum, eNum).then(function (matchObj) {
+          if (!matchObj) { anlLog('no match'); return null; }
+          cacheSet(_matchCache, matchKey, matchObj, 8);
+          return resolveUrlFromMatch(matchObj, type, sNum, eNum, target);
+        });
+      });
+    }).then(function (watchUrl) {
+      if (!watchUrl) { anlLog('no watchUrl'); return []; }
+      anlLog('watch ' + watchUrl);
+      return httpGet(watchUrl, { 'Referer': BASE_URL + '/' });
+    }).then(function (epHtml) {
+      if (!epHtml || typeof epHtml !== 'string') return [];
+      var embeds = collectEmbedUrls(epHtml);
+      var q = detectPageQuality(epHtml);
+      anlLog('embeds ' + embeds.length);
+      var tasks = [];
+      for (var i = 0; i < embeds.length; i++) {
+        var u = embeds[i];
+        if (/vidmoly\./i.test(u)) tasks.push(extractVidMoly(u, q));
+        else if (/mp4upload\.com/i.test(u)) tasks.push(extractMp4Upload(u, q));
+        else if (/sendvid\.com/i.test(u)) tasks.push(extractSendvid(u, q));
       }
-      return streams;
+      if (!tasks.length) return [];
+      return Promise.all(tasks).then(function (res) {
+        var out = [], seen = {};
+        for (var j = 0; j < res.length; j++) {
+          if (res[j] && res[j].url && !seen[res[j].url]) { seen[res[j].url] = true; out.push(res[j]); }
+        }
+        anlLog('streams ' + out.length);
+        return out;
+      });
+    }).catch(function (err) {
+      anlLog('err ' + (err && err.message ? err.message : String(err)));
+      return [];
     });
-  }).catch(function () {
-    return [];
-  });
+  } catch (e) {
+    anlLog('sync ' + (e && e.message ? e.message : String(e)));
+    return Promise.resolve([]);
+  }
 }
 
+if (typeof globalThis !== 'undefined') {
+  globalThis.getStreams = getStreams;
+}
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = { getStreams: getStreams };
 }

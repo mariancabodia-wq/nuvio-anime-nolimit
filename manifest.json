@@ -1,7 +1,7 @@
 {
   "manifestVersion": 1,
   "name": "AnimeNoLimit RO Repo",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Standalone Nuvio plugin for Romanian-subtitled anime from anime-nolimit.ro",
   "providers": [
     {
@@ -24,6 +24,50 @@
       "contentLanguage": [
         "ro",
         "ja"
+      ],
+      "category": "general",
+      "maxResolution": "1080p",
+      "tags": [
+        "Nuvio",
+        "Anime",
+        "Romanian",
+        "1080p",
+        "M3U8",
+        "MP4"
+      ]
+    }
+  ],
+  "scrapers": [
+    {
+      "id": "animenolimit",
+      "name": "AnimeNoLimit (RO)",
+      "description": "Romanian hardsub anime via VidMoly, Mp4Upload, and Sendvid",
+      "version": "1.0.0",
+      "author": "Personal",
+      "supportedTypes": [
+        "movie",
+        "tv"
+      ],
+      "filename": "providers/animenolimit.js",
+      "enabled": true,
+      "formats": [
+        "m3u8",
+        "mp4"
+      ],
+      "logo": "https://www.google.com/s2/favicons?domain=anime-nolimit.ro&sz=128",
+      "contentLanguage": [
+        "ro",
+        "ja"
+      ],
+      "category": "general",
+      "maxResolution": "1080p",
+      "tags": [
+        "Nuvio",
+        "Anime",
+        "Romanian",
+        "1080p",
+        "M3U8",
+        "MP4"
       ]
     }
   ]

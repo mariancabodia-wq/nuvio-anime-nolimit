@@ -129,6 +129,20 @@ function getOrigin(url) {
 
 var _armCache = {};
 
+var STATIC_OFFSETS = {
+  '37854': {
+    1:0,2:8,3:30,4:47,5:60,6:69,7:91,8:130,9:143,10:195,
+    11:226,12:325,13:381,14:481,15:516,16:578,17:628,18:746,
+    19:779,20:877,21:891,22:1085,23:1155
+  }
+};
+function getStaticAbsEp(id, s, e) {
+  var m = STATIC_OFFSETS[String(id)];
+  if (!m || s <= 1 || m[s] === undefined) return null;
+  var next = m[s + 1] !== undefined ? (m[s + 1] - m[s]) : 300;
+  return (e >= 1 && e <= next) ? m[s] + e : (e > next ? e : null);
+}
+
 function getArmData(tmdbId, mediaType) {
   var key = tmdbId + '|' + mediaType;
   var cached = cacheGet(_armCache, key);
@@ -813,7 +827,7 @@ function extractVidMoly(embedUrl, qualityLabel) {
             html.match(/['"](https?:\/\/[^'"]+\.m3u8[^'"]*)['"]/i);
     if (!m) return null;
     return {
-      name: 'AnimeNoLimit',
+      name: 'AnimeNoLimit • VidMoly',
       title: 'VidMoly • ' + qualityLabel + ' • RO Sub',
       description: 'VidMoly • ' + qualityLabel + ' • RO Sub',
       url: decodeHtmlEntities(m[1]),
@@ -836,7 +850,7 @@ function extractMp4Upload(embedUrl, qualityLabel) {
             html.match(/(https?:\/\/[a-z0-9.-]*mp4upload\.com(?::\d+)?\/d\/[^"'<>\\\s]+\.mp4)/i);
     if (!m) return null;
     return {
-      name: 'AnimeNoLimit',
+      name: 'AnimeNoLimit • Mp4Upload',
       title: 'Mp4Upload • ' + qualityLabel + ' • RO Sub',
       description: 'Mp4Upload • ' + qualityLabel + ' • RO Sub',
       url: decodeHtmlEntities(m[1]),
@@ -856,7 +870,7 @@ function extractSendvid(embedUrl, qualityLabel) {
             html.match(/<meta[^>]+property=["']og:video(?::url)?["'][^>]+content=["']([^"']+\.mp4[^"']*)["']/i);
     if (!m) return null;
     return {
-      name: 'AnimeNoLimit',
+      name: 'AnimeNoLimit • Sendvid',
       title: 'Sendvid • ' + qualityLabel + ' • RO Sub',
       description: 'Sendvid • ' + qualityLabel + ' • RO Sub',
       url: decodeHtmlEntities(m[1]),
@@ -876,7 +890,8 @@ function getStreams(tmdbId, mediaType, seasonNum, episodeNum) {
     var type = mediaType === 'movie' ? 'movie' : 'tv';
     var sNum = parseInt(seasonNum, 10) || 1;
     var eNum = parseInt(episodeNum, 10) || 1;
-    var needOffset = type === 'tv' && sNum > 1 && eNum < 50;
+    var staticAbs = type === 'tv' ? getStaticAbsEp(id, sNum, eNum) : null;
+    var needOffset = type === 'tv' && sNum > 1 && eNum < 50 && staticAbs === null;
     anlLog('start ' + id + ' ' + type + ' S' + sNum + 'E' + eNum);
     return getArmData(id, type).then(function (arm) {
       var azP = (needOffset || !arm) ? getAniZipData(id, type) : Promise.resolve(null);
@@ -886,7 +901,7 @@ function getStreams(tmdbId, mediaType, seasonNum, episodeNum) {
         var imdbId = (arm && arm.imdbId) || (azData && azData.imdbId) || null;
         if (!azData && !alId && !malId) { anlLog('no meta'); return null; }
         var alP = getAniListChain(alId, needOffset ? Math.min(sNum + 2, 8) : 1);
-        var epInfo = azData ? lookupAniZipEpisode(azData, sNum, eNum) : { absEp: null, relEp: null };
+        var epInfo = staticAbs !== null ? { absEp: staticAbs, relEp: eNum } : (azData ? lookupAniZipEpisode(azData, sNum, eNum) : { absEp: null, relEp: null });
         var cmP = (needOffset && imdbId && !epInfo.absEp) ? getCinemetaSummary(imdbId) : Promise.resolve(null);
         return Promise.all([alP, cmP]).then(function (pair) {
           var alChain = pair[0] || [], cmData = pair[1] || null;

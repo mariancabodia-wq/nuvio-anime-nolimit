@@ -127,6 +127,63 @@ function getOrigin(url) {
   return m ? m[1] : '';
 }
 
+var _armCache = {};
+
+function getArmData(tmdbId, mediaType) {
+  var key = tmdbId + '|' + mediaType;
+  var cached = cacheGet(_armCache, key);
+  if (cached) return Promise.resolve(cached);
+  var url = 'https://arm.haglund.dev/api/v2/themoviedb?id=' + encodeURIComponent(tmdbId);
+  return httpGet(url, { 'Accept': 'application/json' }).then(function (raw) {
+    var arr = JSON.parse(raw);
+    if (!arr || !arr.length) return null;
+    var pick = null;
+    for (var i = 0; i < arr.length; i++) {
+      var it = arr[i];
+      if (!it) continue;
+      var mt = String(it.media || '').toUpperCase();
+      if (mediaType === 'movie' && mt === 'MOVIE') { pick = it; break; }
+      if (mediaType === 'tv' && mt !== 'MOVIE') { pick = it; break; }
+    }
+    if (!pick) return null;
+    var out = {
+      alId: pick.anilist ? parseInt(pick.anilist, 10) : null,
+      malId: pick.myanimelist ? parseInt(pick.myanimelist, 10) : null,
+      imdbId: pick.imdb || null
+    };
+    cacheSet(_armCache, key, out, 8);
+    return out;
+  }).catch(function () { return null; });
+}
+
+function findWatchUrlViaEpisodeSearch(queries, epNum) {
+  var allowed = {};
+  for (var a = 0; a < queries.length; a++) {
+    var nq = normalizeText(queries[a]);
+    if (nq.length >= 3) allowed[nq] = true;
+  }
+  function step(idx) {
+    if (idx >= queries.length || idx >= 3) return Promise.resolve(null);
+    var u = BASE_URL + '/wp-json/wp/v2/search?search=' + encodeURIComponent(queries[idx] + ' ep ' + epNum) + '&subtype=episode&per_page=10';
+    return httpGet(u, { 'Accept': 'application/json' }).then(function (raw) {
+      var list = JSON.parse(raw);
+      if (!list || !list.length) return null;
+      for (var i = 0; i < list.length; i++) {
+        var href = list[i] && list[i].url ? String(list[i].url) : '';
+        var m = href.match(/\/watch\/([^\/]+)-(?:ep|episod|episodul)-0*(\d+)\/?$/i);
+        if (!m || parseInt(m[2], 10) !== epNum) continue;
+        var pNorm = normalizeText(m[1]);
+        if (/\b(?:film|movie|ova|colectie|collection)\b/.test(pNorm)) continue;
+        if (allowed[pNorm]) return href;
+      }
+      return null;
+    }).catch(function () { return null; }).then(function (f) {
+      return f || step(idx + 1);
+    });
+  }
+  return step(0);
+}
+
 function getAniZipData(tmdbId, mediaType) {
   var cacheKey = tmdbId + '|' + mediaType;
   var cached = cacheGet(_azCache, cacheKey);
@@ -758,6 +815,7 @@ function extractVidMoly(embedUrl, qualityLabel) {
     return {
       name: 'AnimeNoLimit',
       title: 'VidMoly • ' + qualityLabel + ' • RO Sub',
+      description: 'VidMoly • ' + qualityLabel + ' • RO Sub',
       url: decodeHtmlEntities(m[1]),
       quality: qualityLabel,
       headers: {
@@ -780,6 +838,7 @@ function extractMp4Upload(embedUrl, qualityLabel) {
     return {
       name: 'AnimeNoLimit',
       title: 'Mp4Upload • ' + qualityLabel + ' • RO Sub',
+      description: 'Mp4Upload • ' + qualityLabel + ' • RO Sub',
       url: decodeHtmlEntities(m[1]),
       quality: qualityLabel,
       headers: {
@@ -799,6 +858,7 @@ function extractSendvid(embedUrl, qualityLabel) {
     return {
       name: 'AnimeNoLimit',
       title: 'Sendvid • ' + qualityLabel + ' • RO Sub',
+      description: 'Sendvid • ' + qualityLabel + ' • RO Sub',
       url: decodeHtmlEntities(m[1]),
       quality: qualityLabel,
       headers: {
@@ -816,28 +876,49 @@ function getStreams(tmdbId, mediaType, seasonNum, episodeNum) {
     var type = mediaType === 'movie' ? 'movie' : 'tv';
     var sNum = parseInt(seasonNum, 10) || 1;
     var eNum = parseInt(episodeNum, 10) || 1;
+    var needOffset = type === 'tv' && sNum > 1 && eNum < 50;
     anlLog('start ' + id + ' ' + type + ' S' + sNum + 'E' + eNum);
-    return getAniZipData(id, type).then(function (azData) {
-      if (!azData) { anlLog('anizip null'); return null; }
-      var epInfo = lookupAniZipEpisode(azData, sNum, eNum);
-      var needFull = type === 'tv' && sNum > 1;
-      var alPromise = getAniListChain(azData.alId, needFull ? Math.min(sNum + 2, 8) : 1);
-      var cmPromise = (needFull && azData.imdbId && !epInfo.absEp)
-        ? getCinemetaSummary(azData.imdbId) : Promise.resolve(null);
-      return Promise.all([alPromise, cmPromise]).then(function (pair) {
-        var target = resolveEpisodeTarget(azData, epInfo, pair[1], pair[0], type, sNum, eNum);
-        var matchKey = id + '|' + type + '|' + sNum + '|' + (target.targetMalId || '');
-        var cachedMatch = cacheGet(_matchCache, matchKey);
-        if (cachedMatch) {
-          var cachedUrl = resolveUrlFromMatch(cachedMatch, type, sNum, eNum, target);
-          if (cachedUrl) return cachedUrl;
-        }
-        var queries = buildSearchQueries(azData.titles, target, sNum);
-        if (!queries.length) { anlLog('no queries'); return null; }
-        return findMatchingAnime(queries, id, target, type, sNum, eNum).then(function (matchObj) {
-          if (!matchObj) { anlLog('no match'); return null; }
-          cacheSet(_matchCache, matchKey, matchObj, 8);
-          return resolveUrlFromMatch(matchObj, type, sNum, eNum, target);
+    return getArmData(id, type).then(function (arm) {
+      var azP = (needOffset || !arm) ? getAniZipData(id, type) : Promise.resolve(null);
+      return azP.then(function (azData) {
+        var alId = (arm && arm.alId) || (azData && azData.alId) || null;
+        var malId = (arm && arm.malId) || (azData && azData.malId) || null;
+        var imdbId = (arm && arm.imdbId) || (azData && azData.imdbId) || null;
+        if (!azData && !alId && !malId) { anlLog('no meta'); return null; }
+        var alP = getAniListChain(alId, needOffset ? Math.min(sNum + 2, 8) : 1);
+        var epInfo = azData ? lookupAniZipEpisode(azData, sNum, eNum) : { absEp: null, relEp: null };
+        var cmP = (needOffset && imdbId && !epInfo.absEp) ? getCinemetaSummary(imdbId) : Promise.resolve(null);
+        return Promise.all([alP, cmP]).then(function (pair) {
+          var alChain = pair[0] || [], cmData = pair[1] || null;
+          var base = alChain.length > 0 ? alChain[0] : null;
+          var meta = azData || {
+            titles: { en: (base && base.english) || '', 'x-jat': (base && base.romaji) || '' },
+            malId: malId, alId: alId, imdbId: imdbId, episodes: {}, episodeCount: (base && base.episodes) || 0
+          };
+          var target = resolveEpisodeTarget(meta, epInfo, cmData, alChain, type, sNum, eNum);
+          var matchKey = id + '|' + type + '|' + sNum + '|' + (target.targetMalId || '');
+          var cached = cacheGet(_matchCache, matchKey);
+          if (cached) {
+            var cu = resolveUrlFromMatch(cached, type, sNum, eNum, target);
+            if (cu) return cu;
+          }
+          var queries = buildSearchQueries(meta.titles || {}, target, sNum);
+          if (!queries.length) { anlLog('no queries'); return null; }
+          var epToTry = type === 'tv' ? (sNum <= 1 ? eNum : target.targetAbs) : null;
+          var isLong = Boolean(type === 'tv' && base && (base.episodes === null || base.episodes >= 200));
+          function viaAnime() {
+            return findMatchingAnime(queries, id, target, type, sNum, eNum).then(function (m) {
+              if (!m) return null;
+              cacheSet(_matchCache, matchKey, m, 8);
+              return resolveUrlFromMatch(m, type, sNum, eNum, target);
+            });
+          }
+          if (isLong && epToTry > 0) {
+            return findWatchUrlViaEpisodeSearch(queries, epToTry).then(function (u) { return u || viaAnime(); });
+          }
+          return viaAnime().then(function (u) {
+            return u || (epToTry > 0 ? findWatchUrlViaEpisodeSearch(queries, epToTry) : null);
+          });
         });
       });
     }).then(function (watchUrl) {
@@ -846,8 +927,7 @@ function getStreams(tmdbId, mediaType, seasonNum, episodeNum) {
       return httpGet(watchUrl, { 'Referer': BASE_URL + '/' });
     }).then(function (epHtml) {
       if (!epHtml || typeof epHtml !== 'string') return [];
-      var embeds = collectEmbedUrls(epHtml);
-      var q = detectPageQuality(epHtml);
+      var embeds = collectEmbedUrls(epHtml), q = detectPageQuality(epHtml);
       anlLog('embeds ' + embeds.length);
       var tasks = [];
       for (var i = 0; i < embeds.length; i++) {
